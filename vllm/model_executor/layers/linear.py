@@ -450,7 +450,6 @@ class ColumnParallelLinear(LinearBase):
 
         param_data = param.data
 
-        # 잠시 디버깅 용으로 사용한다.
         is_sharded_weight = True
 
         if output_dim is not None and not is_sharded_weight:

@@ -411,15 +411,14 @@ class LocalOrDistributedWorkerBase(WorkerBase):
         orig_model_execute_time = 0.0
 
         # if not get_pp_group().is_first_rank:
-        # 잠깐 디버깅용
         logger.debug(f"My global rank={get_pp_group().rank}, is_first_stage(get_pp_group().rank)={is_first_stage(get_pp_group().rank)}")
         if not is_first_stage(get_pp_group().rank):
-            # 기존 코드
+            # Original vLLM code
             # intermediate_tensors = IntermediateTensors(
             #     get_pp_group().recv_tensor_dict(
             #         all_gather_group=get_tp_group()))
             
-            # 새 코드
+            # Modified code for heterogeneous PP
             tp_group = get_tp_group()
             pp_group = get_pp_group()
             logger.debug(f"call recv_full_tensor_and_broadcast : global rank={pp_group.rank}, rank in pp group={pp_group.rank_in_group}, pp_group={pp_group.ranks}, tp_group={tp_group.ranks}")
@@ -429,7 +428,7 @@ class LocalOrDistributedWorkerBase(WorkerBase):
 
             if (self.observability_config is not None
                     and self.observability_config.collect_model_execute_time
-                    and intermediate_tensors is not None): # 실제 텐서 수신 여부 확인
+                    and intermediate_tensors is not None): # Check if tensors were actually received
                 orig_model_execute_time = intermediate_tensors.tensors.get(
                     "model_execute_time", torch.tensor(0)).item()
 
@@ -445,19 +444,19 @@ class LocalOrDistributedWorkerBase(WorkerBase):
         model_execute_time = time.perf_counter() - start_time
         # if not get_pp_group().is_last_rank:
         if not is_last_stage(get_pp_group().rank):
-            # output은 IntermediateTensors
+            # output is IntermediateTensors
             assert isinstance(output, IntermediateTensors)
             if (self.observability_config is not None
                     and self.observability_config.collect_model_execute_time):
                 output.tensors["model_execute_time"] = torch.tensor(
                     model_execute_time + orig_model_execute_time)
             
-            # 기존 코드
+            # Original vLLM code
             # logger.debug(f"call send_tensor_dict : rank {get_pp_group().rank} group={get_pp_group().ranks}")
             # get_pp_group().send_tensor_dict(output.tensors,
             #                                 all_gather_group=get_tp_group())
             
-            # 통신 방법 변경 코드
+            # Modified communication method
             logger.debug(f"call send_full_tensor_and_broadcast : global rank={get_pp_group().rank}, rank in pp group={get_pp_group().rank_in_group}, pp_group={get_pp_group().ranks}, tp_group={get_tp_group().ranks}")
             pp_group = get_pp_group()
             pp_group.send_full_tensor_and_broadcast(output.tensors, self.is_driver_worker)

@@ -113,8 +113,8 @@ class EngineArgs:
     distributed_executor_backend: Optional[Union[str,
                                                  Type[ExecutorBase]]] = None
     # number of P/D disaggregation (or other disaggregation) workers
-    parallel_strategy: List[int] = field(default_factory=lambda: [1]) # 추가 한 코드
-    pipeline_parallel_size: int = 1 # 원래 주석화 해야 하나 오류의 가능성으로 일단 놔둔다
+    parallel_strategy: List[int] = field(default_factory=lambda: [1]) # Added for heterogeneous parallelism
+    pipeline_parallel_size: int = 1 # Should be removed but kept to avoid potential errors
     tensor_parallel_size: int = 1
     enable_expert_parallel: bool = False
     max_parallel_loading_workers: Optional[int] = None
@@ -426,18 +426,18 @@ class EngineArgs:
             'to "ray" if Ray is installed and fail otherwise. Note that tpu '
             'only supports Ray for distributed inference.')
 
-        # parallel strategy 추가
+        # Added parallel_strategy argument
         parser.add_argument(
             '--parallel-strategy',
-            type=int,       # 리스트 요소 타입은 정수
-            nargs='+',      # 하나 이상의 인자를 받음
-            default=[1],    # 기본값을 직접 리스트로 제공
+            type=int,       # List element type is integer
+            nargs='+',      # Accept one or more arguments
+            default=[1],    # Default provided as a list
             help=('Parallel strategy for the model. '
                   'Example: --parallel-strategy 4 2 means stage 0 has 4 '
                   'shards and stage 1 has 2 shards.')
         )
-        # 이 인자들은 이제 사용되지 않을 것이나, 현재 모든 부분에서 사용하지 않도록
-        # 수정한 것은 아니므로, 일단 남겨둔다.
+        # These arguments are deprecated but kept because not all code paths
+        # have been updated to use parallel_strategy exclusively.
         parser.add_argument('--pipeline-parallel-size',
                             '-pp',
                             type=int,
@@ -1255,10 +1255,10 @@ class EngineArgs:
             calculate_kv_scales=self.calculate_kv_scales,
         )
         parallel_config = ParallelConfig(
-            # 더이상 직접 pp 와 tp 를 주지 않을 것
+            # No longer passing pp and tp directly
             # pipeline_parallel_size=self.pipeline_parallel_size,
             # tensor_parallel_size=self.tensor_parallel_size,
-            parallel_strategy=self.parallel_strategy, # 이제 parallel_strategy 를 줄 것
+            parallel_strategy=self.parallel_strategy, # Now using parallel_strategy instead
             enable_expert_parallel=self.enable_expert_parallel,
             max_parallel_loading_workers=self.max_parallel_loading_workers,
             disable_custom_all_reduce=self.disable_custom_all_reduce,

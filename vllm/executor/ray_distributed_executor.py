@@ -277,7 +277,7 @@ class RayDistributedExecutor(DistributedExecutorBase):
         # After sorting, the workers on the same node will be
         # close to each other, and the workers on the driver
         # node will be placed first.
-        # 아래 코드가 원래 vLLM 코드이다. 나는 재정렬 하는것을 원치 않는다. 따라서 주석처리 한다.
+        # Original vLLM code commented out; we skip worker reordering.
         # sorted_worker_metadata = sorted(worker_metadata,
         #                                 key=sort_by_driver_then_worker_ip)
         # start_rank = 0 if self.use_ray_spmd_worker else 1
@@ -290,8 +290,8 @@ class RayDistributedExecutor(DistributedExecutorBase):
         # }
         # self._run_workers("adjust_rank", rerank_mapping)
         
-        # 재 정렬하지 않고 adjust_rank 를 그대로 사용하는 코드를 추가한다.
-        # 이렇게 하는 이유는 하지 않으면 오류가 나니까..
+        # Use adjust_rank without reordering workers.
+        # Reordering causes errors with heterogeneous parallelism.
         start_rank = 0 if self.use_ray_spmd_worker else 1
         for i, item in enumerate(worker_metadata):
             item.adjusted_rank = i + start_rank
@@ -301,7 +301,7 @@ class RayDistributedExecutor(DistributedExecutorBase):
             for item in worker_metadata
         }
         self._run_workers("adjust_rank", rerank_mapping)
-        # 여기까지 추가한 코드
+        # End of modified worker ordering code
 
         # Get the set of GPU IDs used on each node.
         worker_node_and_gpu_ids = []
@@ -394,11 +394,11 @@ class RayDistributedExecutor(DistributedExecutorBase):
         for rank, (node_id, _) in enumerate(worker_node_and_gpu_ids):
             local_rank = node_workers[node_id].index(rank)
 
-            is_driver_worker = (not self.parallel_config) # 병렬 처리를 하지 않거나
-            # 현재 아직 워커를 초기화 한 상태가 아니기 때문에, parallel_config 의 global rank 가
-            # 초기화 되지 않아서 이렇게 직접 driver worker 인지를 확인해 주어야 한다.
-            # 그렇지 않고 parallel_config 내부 방식을 사용하면 모든 워커가 자신이 driver 라고 판단한다.
-            if not is_driver_worker: # parallel_config 가 있을 경우
+            is_driver_worker = (not self.parallel_config) # No parallelism or
+            # Since workers are not yet initialized, parallel_config's global rank
+            # is not set, so we must determine driver workers manually.
+            # Otherwise every worker would consider itself the driver.
+            if not is_driver_worker: # If parallel_config is present
                 tp_rank = rank
                 for stage in range(len(self.parallel_config.parallel_strategy)):
                     stage_size = self.parallel_config.parallel_strategy[stage]
@@ -424,7 +424,7 @@ class RayDistributedExecutor(DistributedExecutorBase):
                           max_concurrent_workers=self.parallel_config.
                           max_parallel_loading_workers)
 
-        # 현재 use_ray_spmd_worker 활성화 하면 오류 날 것
+        # Warning: enabling use_ray_spmd_worker will cause errors
         if self.use_ray_spmd_worker:
             for pp_rank in range(self.parallel_config.pipeline_parallel_size):
                 self.pp_tp_workers.append([])
@@ -449,7 +449,7 @@ class RayDistributedExecutor(DistributedExecutorBase):
         # broadcasted to.
         self.non_driver_workers: List[RayWorkerWrapper] = []
 
-        # 원래 vLLM 코드
+        # Original vLLM code
         # # Enforce rank order for correct rank to return final output.
         # for index, worker in enumerate(self.workers):
         #     # The driver worker is rank 0 and not in self.workers.
@@ -459,18 +459,18 @@ class RayDistributedExecutor(DistributedExecutorBase):
         #     else:
         #         self.non_driver_workers.append(worker)
 
-        # 수정된 코드 (Uneven TP / PP Partitioning)
-        # driver / non-driver worker list 를 적절하게 채워주어야 한다.
+        # Modified code for uneven TP/PP partitioning
+        # Populate driver/non-driver worker lists accordingly.
         driver_global_ranks = [0]
         for tp_size in self.parallel_config.parallel_strategy:
             driver_global_ranks.append(driver_global_ranks[-1] + tp_size)
-        # 마지막 인자는 빼주어야 함
+        # Remove the last element (sentinel)
         driver_global_ranks.pop()
 
         logger.info(f"driver_global_ranks: {driver_global_ranks}")
 
         for index, worker in enumerate(self.workers):
-            # rank 0 의 driver worker 는 self.workers 에 없음 (따로 미리 처리되었음)
+            # The rank-0 driver worker is not in self.workers (handled separately)
             rank = index + 1
             if rank in driver_global_ranks:
                 self.tp_driver_workers.append(worker)

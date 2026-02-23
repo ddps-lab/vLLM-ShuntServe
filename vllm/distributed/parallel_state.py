@@ -57,7 +57,7 @@ class GraphCaptureContext:
 
 TensorMetadata = namedtuple("TensorMetadata", ["device", "dtype", "size"])
 
-# is_first_stage 라는 property 를 만들기 위해서 parallel_strategy 를 전역으로 저장할 수 있어야 함
+# Store parallel_strategy globally to support is_first_stage property lookups
 ParallelStrategy: List[int] = None
 
 def _split_tensor_dict(
@@ -699,36 +699,36 @@ class GroupCoordinator:
     def send_full_tensor_and_broadcast(self, 
                                        tensor_dict: Dict[str, Union[torch.Tensor, Any]], 
                                        is_driver: bool):
-        """ 드라이버 워커가 다음 PP 스테이지 드라이버에게 전체 텐서 dict를 보냅니다. """
-        # send 로직은 driver worker 가 아니면 아무 로직을 수행하지 않음
+        """Driver worker sends the full tensor dict to the next PP stage driver."""
+        # Send logic is a no-op for non-driver workers
         if not is_driver:
             return
 
         if not torch.distributed.is_initialized():
             return
-        # 기존의 방식인 self.world_size 는 non-driver 에서 제대로 작동하지 않는다.
-        # 따라서 get_pp_size() 를 사용하여 PP 그룹 크기를 확인한다.
+        # self.world_size does not work correctly for non-driver workers.
+        # Use get_pp_size() to check PP group size instead.
         if get_pp_size() == 1:
             return
 
-        # PP 그룹 내 다음 랭크 계산
+        # Compute the next rank in the PP group
         dst_pp_rank_in_group = (self.rank_in_group + 1) % self.world_size
         
         dst_global_rank = self.ranks[dst_pp_rank_in_group]
         
         metadata_list, tensor_list = _split_tensor_dict(tensor_dict)
 
-        # 메타데이터 전송 (기존 send_object 사용, CPU 그룹 활용)
-        # send_object의 dst 파라미터는 그룹 내 local rank.
+        # Send metadata (reusing send_object via CPU group)
+        # send_object's dst parameter is the rank within the group.
         self.send_object(metadata_list, dst=dst_pp_rank_in_group)
         logger.debug(f"send_object: global rank={self.rank}, rank in pp group={self.rank_in_group}, dst_pp_rank_in_group={dst_pp_rank_in_group}")
 
-        # 텐서 전송 (전체, 슬라이싱 없음) (Device 그룹, NCCL 활용)
-        # torch.distributed.send의 dst 파라미터는 global rank
+        # Send tensors (full, no slicing) via device group (NCCL)
+        # torch.distributed.send's dst parameter is the global rank
         for tensor in tensor_list:
             if tensor.numel() == 0:
                 continue
-            # 전체 텐서 전송
+            # Send full tensor
             torch.distributed.send(tensor, dst=dst_global_rank, group=self.device_group)
         
         logger.debug(f"send tensor: global rank={self.rank}, dst_global_rank={dst_global_rank}, pp group={self.ranks}")
@@ -738,14 +738,15 @@ class GroupCoordinator:
                                        is_driver: bool,
                                        tp_group: "GroupCoordinator"):
         """
-        Driver worker 가 이전 PP Stage 로 부터 메타데이터와 텐서를 수신하고, Non-driver worker 에게 Broadcast 후 리턴.
-        Non-Driver worker 는 Driver worker 에게 메타데이터와 텐서를 Broadcast 받고 리턴
+        Driver worker receives metadata and tensors from the previous PP stage,
+        then broadcasts to non-driver workers in its TP group.
+        Non-driver workers receive the broadcast from the driver and return.
         """
         if not torch.distributed.is_initialized():
             logger.info(f"self.rank={self.rank}. torch.distributed.is_initialized()=False")
             return None
-        # 기존의 방식인 self.world_size 는 non-driver 에서 제대로 작동하지 않는다.
-        # 따라서 get_pp_size() 를 사용하여 PP 그룹 크기를 확인한다.
+        # self.world_size does not work correctly for non-driver workers.
+        # Use get_pp_size() to check PP group size instead.
         if get_pp_size() == 1:
             logger.info(f"self.rank={self.rank}. get_pp_size()=1")
             return None
@@ -754,44 +755,44 @@ class GroupCoordinator:
 
         if not is_driver:
             logger.debug(f"self.rank={self.rank}. run Non-Driver Worker Logic")
-            # non-driver worker 는 driver worker 로부터 broadcast 수신 후 리턴
+            # Non-driver worker receives broadcast from driver and returns
             if tp_group.world_size > 1:
                 logger.debug(f"get broadcast tensor: global rank={self.rank}, rank in tp group={tp_group.rank_in_group}, src=0, tp group={tp_group.ranks}")
                 received_tensor_dict = tp_group.broadcast_tensor_dict(None, src=0)
             else:
-                raise ValueError("TP 그룹 크기가 1인 non-driver는 이론적으로 존재하지 않음")
+                raise ValueError("A non-driver with TP group size 1 should not exist")
             return received_tensor_dict
         
         # === DRIVER WORKER LOGIC START ===
-        # driver worker 는 이전 PP 스테이지의 driver worker 로부터 메타데이터와 텐서를 수신
-        # 이후 수신한 메타데이터와 텐서를 자신의 TP 그룹에 broadcast
+        # Driver worker receives metadata and tensors from previous PP stage driver
+        # Then broadcasts received data to its TP group
         src_pp_rank_in_group = (self.rank_in_group - 1) % self.world_size
 
         src_global_rank = self.ranks[src_pp_rank_in_group]
         
-        # 메타데이터 수신 (기존 recv_object 사용, CPU 그룹 활용)
-        # recv_object의 src 파라미터는 그룹 내 local rank.
-        # 해당 recv_object 내부에서 알아서 global rank로 변환해서 수신함.
+        # Receive metadata (reusing recv_object via CPU group)
+        # recv_object's src parameter is the rank within the group.
+        # It internally converts to global rank for the receive.
         metadata_list = self.recv_object(src=src_pp_rank_in_group)
         logger.debug(f"recv_object: global rank={self.rank}, rank in pp group={self.rank_in_group}, src_pp_rank_in_group={src_pp_rank_in_group}, pp group={self.ranks}")
 
-        # 텐서 수신 (전체, 슬라이싱 없음) (Device 그룹, NCCL 활용)
-        # torch.distributed.recv의 src 파라미터는 global rank
+        # Receive tensors (full, no slicing) via device group (NCCL)
+        # torch.distributed.recv's src parameter is the global rank
         received_tensor_dict = {}
         for key, value in metadata_list:
             if isinstance(value, TensorMetadata):
-                # 워커의 device 정보 대신 metadata의 device 정보 사용
+                # Use metadata device info instead of worker device info
                 tensor = torch.empty(value.size, dtype=value.dtype, device=value.device)
                 if tensor.numel() == 0:
                     received_tensor_dict[key] = tensor
                     continue
                 if not tensor.is_cuda and torch.distributed.get_backend(self.device_group) == "nccl":
-                        # CPU 텐서를 NCCL 그룹으로 받으려 하면 에러 발생.
-                        # Gloo 백엔드를 사용해야 하지만, PP에서는 보통 NCCL 사용.
-                        # CPU 텐서가 PP를 통해 전달되는 경우가 있는지 확인 필요.
-                        # 일단 경고 로깅 추가 (필요시 에러 처리 강화)
-                        logger.warning(f"PP 그룹({self.unique_name})에서 CPU 텐서({key}) 수신 시도. device group backend : {torch.distributed.get_backend(self.device_group)}")
-                        # CPU 텐서 수신을 위해 CPU 그룹 사용 (Gloo)
+                        # Receiving CPU tensors over NCCL would cause an error.
+                        # Should use Gloo backend, but PP typically uses NCCL.
+                        # Need to check if CPU tensors are passed through PP.
+                        # Adding warning logging for now (strengthen error handling if needed)
+                        logger.warning(f"Attempting to receive CPU tensor ({key}) in PP group ({self.unique_name}). device group backend: {torch.distributed.get_backend(self.device_group)}")
+                        # Use CPU group (Gloo) for receiving CPU tensors
                         torch.distributed.recv(tensor, src=src_global_rank, group=self.cpu_group)
                 else:
                         torch.distributed.recv(tensor, src=src_global_rank, group=self.device_group)
@@ -801,16 +802,16 @@ class GroupCoordinator:
         
         logger.debug(f"recv tensor: global rank={self.rank}, src_global_rank={src_global_rank}, pp group={self.ranks}")
         
-        # 수신한 딕셔너리를 TP 그룹에 broadcast
-        # broadcast_tensor_dict의 src 파라미터는 TP Group 내 rank
-        # 드라이버는 TP 랭크 0
+        # Broadcast the received dictionary to the TP group
+        # broadcast_tensor_dict's src parameter is the rank within the TP group
+        # The driver is TP rank 0
         if tp_group.world_size > 1:
-            # broadcast_tensor_dict는 드라이버가 dict를 제공하고, 나머지는 None을 제공해야 함
-            # 즉, 송신 : tensor dict, 수신 : None 을 입력으로 넣어줘야 함
+            # broadcast_tensor_dict: driver provides dict, others provide None
+            # i.e., sender: tensor dict, receiver: None as input
             tp_group.broadcast_tensor_dict(received_tensor_dict, src=0)
             logger.debug(f"put broadcast tensor: global rank={self.rank}, rank in tp group={tp_group.rank_in_group}, src=0, tp group={tp_group.ranks}")
         
-        # 여기까지 올바르게 도착했다면 received_tensor_dict 는 None 이면 안됨
+        # If we reached here, received_tensor_dict must not be None
         assert received_tensor_dict is not None, "received_tensor_dict is None"
 
         return received_tensor_dict
@@ -1134,14 +1135,14 @@ def initialize_hetero_model_parallel(
     config = get_current_vllm_config()
     if config is not None:
         if config.parallel_config.world_size != world_size:
-            # 지금은 Data Parallel 을 지원하지 않을 것임
+            # Data Parallel is not supported currently
             assert False, "Data Parallel is not supported yet"
 
-    # Global ParallelStrategy 초기화 해줌
+    # Initialize global ParallelStrategy
     global ParallelStrategy
     ParallelStrategy = parallel_strategy
 
-    # torch.reshape 같은 것을 쓰지 않고, 직접 그룹을 할당해 줄 것임
+    # Manually assign groups instead of using torch.reshape or similar
     group_ranks = []
     start_rank = 0
     for tp_group_size in parallel_strategy:
@@ -1150,7 +1151,7 @@ def initialize_hetero_model_parallel(
         start_rank += tp_group_size
     assert start_rank == world_size, "Total number of ranks does not match"
 
-    # debugging 용
+    # For debugging
     logger.info(f"TP Group initialization start:{group_ranks}")
 
     # message queue broadcaster is only used in tensor model parallel group
@@ -1162,13 +1163,13 @@ def initialize_hetero_model_parallel(
                                     use_message_queue_broadcaster=True,
                                     group_name="tp")
 
-    # 모든 TP 그룹 초기화 완료 후 최종 검증
+    # Final verification after all TP groups initialized
     assert _TP is not None, f"rank {rank}: TP group assignment failed"
     logger.info(f"rank {rank}: TP initialization complete. My TP group: {_TP.ranks}")
 
-    # driver worker 는 tp group 내에서 첫 번째 rank임
+    # Driver workers are the first rank in each TP group
     driver_worker_ranks = [group_ranks[x][0] for x in range(len(group_ranks))]
-    group_ranks = [[]] # driver worker 는 index 0 에만 존재 나머지는 모두 자기 자신만 이루어진 그룹
+    group_ranks = [[]] # Driver workers are in index 0; rest are single-rank groups
     start_rank = 0
     for tp_group_size in parallel_strategy:
         for rk in range(start_rank, start_rank + tp_group_size):
@@ -1180,7 +1181,7 @@ def initialize_hetero_model_parallel(
     assert start_rank == world_size, "Total number of ranks does not match"
     assert len(group_ranks[0]) == len(parallel_strategy), "Driver worker ranks does not match"
 
-    # debugging 용
+    # For debugging
     logger.info(f"PP Group initialization start:{group_ranks}")
 
     # Build the pipeline model-parallel groups.
@@ -1194,7 +1195,7 @@ def initialize_hetero_model_parallel(
 
     global _DP
     assert _DP is None, ("data parallel group is already initialized")
-    # DP 지원 x 따라서 대충 초기화 해 준다.
+    # DP not supported, initialize with placeholder
     group_ranks = [[x] for x in range(world_size)]
     _DP = init_model_parallel_group(group_ranks,
                                     get_world_group().local_rank,
@@ -1227,12 +1228,12 @@ def ensure_kv_transfer_initialized(vllm_config: "VllmConfig") -> None:
             local_rank=get_world_group().local_rank,
             config=vllm_config)
 
-# TP 병렬화 전략을 각 Stage 별로 다르게 초기화 하기 위한 새로운 함수
+# New function to initialize heterogeneous TP parallelism per stage
 def ensure_hetero_model_parallel_initialized(
         parallel_strategy: List[int],
         backend: Optional[str] = None) -> None:
-    """이 함수는 기존 ensure_model_parallel_initialized 함수에서 Uneven 한 그룹화를 지원하기 위해서 만든다.
-    대부분의 기능은 기존 함수와 최대한 동일하도록 설계된다.
+    """Extends ensure_model_parallel_initialized to support uneven group partitioning.
+    Designed to be mostly identical to the original function.
     """
     backend = backend or torch.distributed.get_backend(
         get_world_group().device_group)
@@ -1240,7 +1241,7 @@ def ensure_hetero_model_parallel_initialized(
         initialize_hetero_model_parallel(parallel_strategy, backend)
         return
     
-    # 초기화 잘 됐는지 확인해야 함.
+    # Verify initialization was successful
     current_global_rank = get_world_group().rank
     tensor_parallel_model_size = -1
     for stage in range(len(parallel_strategy)):
@@ -1255,7 +1256,7 @@ def ensure_hetero_model_parallel_initialized(
         f"{get_tensor_model_parallel_world_size()=} vs. "
         f"{tensor_parallel_model_size}")
     
-    # pp 는 현재 체크하지 않을 것
+    # PP check is not performed currently
     
 
 def ensure_model_parallel_initialized(
@@ -1460,7 +1461,7 @@ def in_the_same_node_as(pg: Union[ProcessGroup, StatelessProcessGroup],
     return [x == 1 for x in aggregated_data.tolist()]
 
 
-# 특정 rank 에 해당하는 stage 에 대한 유틸 함수 추가
+# Utility functions to determine stage membership for a given rank
 def is_first_stage(rank: int) -> bool:
     assert ParallelStrategy is not None, "ParallelStrategy is not initialized"
     return rank < ParallelStrategy[0]

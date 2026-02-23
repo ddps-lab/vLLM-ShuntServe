@@ -56,7 +56,7 @@ class Worker(LocalOrDistributedWorkerBase):
         WorkerBase.__init__(self, vllm_config)
         self.parallel_config.rank = rank
         self.local_rank = local_rank
-        # 이후 model 및 cache 초기화 시 tensor manager 접근할 때 사용
+        # Used for tensor manager access during model and cache initialization
         self.vllm_config.parallel_config.local_rank = local_rank
         self.rank = rank
         self.distributed_init_method = distributed_init_method
@@ -317,8 +317,8 @@ class Worker(LocalOrDistributedWorkerBase):
             num_cpu_blocks = int(self.cache_config.swap_space_bytes //
                                  cache_block_size)
             
-        # 우리는 앞으로 GPU Block 은 외부의 Tensor Store 에서 받아오도록 할 것이다.
-        # 따라서, cpu block 은 계산하되 gpu block 은 override 인자를 통해서 처리하도록 한다.
+        # GPU blocks will be retrieved from the external Tensor Store.
+        # Therefore, compute cpu blocks but handle gpu blocks via override.
         num_gpu_blocks = 0 # dummy
         num_cpu_blocks = max(num_cpu_blocks, 0)
 
@@ -556,11 +556,11 @@ def init_worker_distributed_environment(
     parallel_config = vllm_config.parallel_config
     set_custom_all_reduce(not parallel_config.disable_custom_all_reduce)
 
-    # 여기서 Global Group 을 설정한다. 병렬화 전략은 아직 필요 없음
+    # Set up Global Group here. Parallel strategy is not needed yet
     init_distributed_environment(parallel_config.world_size, rank,
                                  distributed_init_method, local_rank)
-    # 해당 함수에서 model parallel group 을 초기화 한다.
-    # parallel_state.py 에 새로운 함수를 추가하여 대체한다.
+    # Initialize model parallel groups.
+    # Replaced with a new function added to parallel_state.py.
     # ensure_model_parallel_initialized(parallel_config.tensor_parallel_size,
     #                                   parallel_config.pipeline_parallel_size)
     ensure_hetero_model_parallel_initialized(parallel_config.parallel_strategy)

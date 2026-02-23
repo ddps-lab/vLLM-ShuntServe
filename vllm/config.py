@@ -755,7 +755,7 @@ class ModelConfig:
     ) -> None:
         total_num_attention_heads = getattr(self.hf_text_config,
                                             "num_attention_heads", 0)
-        # 이제 parallel_strategy 안에 있는 tensor_parallel_size 모두를 확인해야함
+        # Must now check all tensor_parallel_size values in parallel_strategy
         # tensor_parallel_size = parallel_config.tensor_parallel_size
         for tp_size in parallel_config.parallel_strategy:
             if total_num_attention_heads % tp_size != 0:
@@ -912,10 +912,10 @@ class ModelConfig:
         else:
             total_num_hidden_layers = getattr(self.hf_text_config,
                                               "num_hidden_layers", 0)
-        # the layout order is: DP x PP x TP <- 더이상 아님
+        # the layout order is: DP x PP x TP (no longer applies)
         # pp_rank = (parallel_config.rank // parallel_config.tensor_parallel_size
         #            ) % parallel_config.pipeline_parallel_size
-        pp_rank = parallel_config.pipeline_parallel_rank # 새로 만든 property 로 대체
+        pp_rank = parallel_config.pipeline_parallel_rank # Use the new pipeline_parallel_rank property
         pp_size = parallel_config.pipeline_parallel_size
         start, end = get_pp_indices(total_num_hidden_layers, pp_rank, pp_size)
         return start, end
@@ -1357,8 +1357,8 @@ class LoadConfig:
 @dataclass
 class ParallelConfig:
     """Configuration for the distributed execution."""
-    parallel_strategy: List[int] = field(default_factory=lambda: [1]) # 추가 한 코드
-    # 이제 tensor_parallel_size 는 property 로 변경할것
+    parallel_strategy: List[int] = field(default_factory=lambda: [1]) # Added for heterogeneous parallelism
+    # tensor_parallel_size is now a computed property
     # tensor_parallel_size: int = 1  # Number of tensor parallel groups.
     data_parallel_size: int = 1  # Number of data parallel groups.
     data_parallel_rank: int = 0  # Rank of the data parallel group.
@@ -1369,7 +1369,7 @@ class ParallelConfig:
 
     ray_address: str = "auto"
 
-    # 이후 tensor manager 접근시 사용
+    # Used for tensor manager access
     local_rank: int=-1
 
     # Maximum number of multiple batches
@@ -1464,15 +1464,15 @@ class ParallelConfig:
         the final hidden states.
         """
         factors: list[Any] = []
-        # 기존 hash 계산 factor 를 parallel_strategy 로 변경
+        # Changed hash computation factor from tp/pp to parallel_strategy
         # factors.append(self.pipeline_parallel_size)
         # factors.append(self.tensor_parallel_size)
         factors = self.parallel_strategy
         return hashlib.sha256(str(factors).encode()).hexdigest()
 
     def __post_init__(self) -> None:
-        self.world_size = sum(self.parallel_strategy) # world_size 계산 방식 수정
-        self.pipeline_parallel_size = len(self.parallel_strategy) # 이제 더이상 pipeline_parallel_size 를 입력받지 않고 내부적으로 계산됨
+        self.world_size = sum(self.parallel_strategy) # Modified world_size computation
+        self.pipeline_parallel_size = len(self.parallel_strategy) # pipeline_parallel_size is now computed internally, no longer an input
 
         self.data_parallel_size = envs.VLLM_DP_SIZE
         self.data_parallel_rank = envs.VLLM_DP_RANK
@@ -1538,7 +1538,7 @@ class ParallelConfig:
             isinstance(self.distributed_executor_backend, type)
             and self.distributed_executor_backend.uses_ray)
     
-    # 기존 tensor_parallel_size 를 property 로 대체하자
+    # Replace the old tensor_parallel_size field with a property
     @property
     def tensor_parallel_size(self) -> int:
         rank = self.rank
@@ -1549,7 +1549,7 @@ class ParallelConfig:
             rank -= stage_size
         raise ValueError(f"Invalid rank: {rank}")
     
-    # 이제 pipeline parallel rank 도 반환해줄 수 있어야 겠다
+    # Also need to expose pipeline_parallel_rank as a property
     @property
     def pipeline_parallel_rank(self) -> int:
         rank = self.rank

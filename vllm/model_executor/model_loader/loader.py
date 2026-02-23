@@ -420,7 +420,7 @@ class DefaultModelLoader(BaseModelLoader):
         # self.download_model(model_config)
         with set_default_torch_dtype(model_config.dtype):
             with target_device:
-                # 이 모델은 LlamaForCausalLM 이다.
+                # This model is LlamaForCausalLM.
                 model = _initialize_model(vllm_config=vllm_config)
 
             if self.counter_before_loading_weights == 0.0:
@@ -435,7 +435,7 @@ class DefaultModelLoader(BaseModelLoader):
                 self.counter_before_loading_weights)
             # We only enable strict check for non-quantized models
             # that have loaded weights tracking currently.
-            # 아래는 일단 주석처리한다. 초기화 시에 weight 를 적재하도록 바꿨으므로.
+            # Commented out below since weights are now loaded during initialization.
             # if model_config.quantization is None and loaded_weights is not None:
             #     weights_not_loaded = weights_to_load - loaded_weights
             #     if weights_not_loaded:

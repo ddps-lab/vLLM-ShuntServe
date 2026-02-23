@@ -12,7 +12,7 @@ from vllm.utils import (STR_DTYPE_TO_TORCH_DTYPE, LayerBlockType,
 
 logger = init_logger(__name__)
 
-# tensor server store 로부터 텐서 정보 가져오기 위해서 사용
+# Used to retrieve tensor information from the tensor server store
 from multiprocessing.managers import BaseManager, DictProxy
 
 class TensorManager(BaseManager):
@@ -59,9 +59,9 @@ class CacheEngine:
         self.block_size = cache_config.block_size
         self.num_gpu_blocks = cache_config.num_gpu_blocks
         if self.num_gpu_blocks:
-            # 이 부분을 왜 하는지? -> pipeline parallelism 에서 pipelining 의 효과를 보기 위해서
-            # 여러 Request 를 중첩시켜야 한다. 이를 vLLM 에서는 virtual engine 이라고 한다.
-            # 결과적으로 하나의 virtual engine 에서 사용할 block 의 수는 아래와 같이 계산된다.
+            # Pipeline parallelism requires overlapping multiple requests.
+            # vLLM refers to this as a virtual engine.
+            # The number of blocks per virtual engine is computed as follows.
             self.num_gpu_blocks //= parallel_config.pipeline_parallel_size
         self.num_cpu_blocks = cache_config.num_cpu_blocks
         if self.num_cpu_blocks:
@@ -93,7 +93,7 @@ class CacheEngine:
         MANAGER_INSTANCE = TensorManager(address=(TENSOR_SERVER_HOST, tensor_server_port), authkey=TENSOR_SERVER_AUTHKEY)
         if MANAGER_INSTANCE is None:
             raise ValueError("Failed to create TensorManager instance")
-        max_retries = 3 # 최대 9초 (3초 * 3번)
+        max_retries = 3 # max 9s (3s * 3 retries)
         wait_time = 3
         for attempt in range(max_retries):
             try:

@@ -61,7 +61,7 @@ import time
 from vllm.logger import init_logger
 logger = init_logger(__name__)
 
-# tensor server store 로부터 텐서 정보 가져오기 위해서 사용
+# Used to retrieve tensor information from the tensor server store
 from multiprocessing.managers import BaseManager, DictProxy
 
 class TensorManager(BaseManager):
@@ -75,8 +75,8 @@ TENSOR_SERVER_AUTHKEY = b'param_store'
 
 MANAGER_INSTANCE = None
 
-# 매니저 서버에서 등록되어 있는 함수
-#클라이언트 측에서도 DictProxy 를 사용하도록 지정
+# Function registered on the manager server
+# Specify DictProxy for client-side access
 TensorManager.register('get_tensor_dict', proxytype=DictProxy)
 
 
@@ -579,24 +579,24 @@ class LlamaForCausalLM(nn.Module, SupportsLoRA, SupportsPP):
         self.config = config
         self.lora_config = lora_config
 
-        ### 서버에서 텐서 불러오기 시작
+        ### Begin loading tensors from the tensor store server
         global TENSOR_DICT
         global MANAGER_INSTANCE
         if vllm_config.parallel_config.local_rank == -1:
             raise ValueError("local_rank is not set")
         tensor_server_port = TENSOR_SERVER_PORT + vllm_config.parallel_config.local_rank
-        # 매니저 객체 생성
+        # Create manager instance
         MANAGER_INSTANCE = TensorManager(address=(TENSOR_SERVER_HOST, tensor_server_port), authkey=TENSOR_SERVER_AUTHKEY)
         if MANAGER_INSTANCE is None:
             raise ValueError("Failed to create TensorManager instance")
-        max_retries = 120 # 최대 600초 (2분)
+        max_retries = 120 # max 600s (~10 min)
         wait_time = 5
         for attempt in range(max_retries):
             try:
-                # 서버에 연결 시도
+                # Attempt connection to server
                 MANAGER_INSTANCE.connect()
                 logger.info("Connected to TensorManager server.")
-                break # 연결 성공
+                break # Connection successful
             except ConnectionRefusedError:
                 logger.info(f"Connection refused (Attempt {attempt + 1}/{max_retries}). Server might not be ready. Retrying in {wait_time}s...")
                 if attempt == max_retries - 1:
@@ -612,16 +612,16 @@ class LlamaForCausalLM(nn.Module, SupportsLoRA, SupportsPP):
             logger.info("Accessing Tensor Dict via Manager")
             TENSOR_DICT = MANAGER_INSTANCE.get_tensor_dict()
 
-            # 텐서 딕셔너리가 비어있는지 확인
+            # Verify tensor dictionary is not empty
             if not TENSOR_DICT:
                 raise ValueError("Tensor Dictionary is empty")
-            # 텐서 딕셔너리 확인 (일시적인 디버깅)
+            # Tensor dictionary verification (temporary debugging)
             # for key in TENSOR_DICT.keys():
             #     logger.info(f"Loaded tensor: {key} / shape: {TENSOR_DICT[key].shape} / device: {TENSOR_DICT[key].device}")
         except Exception as e:
             logger.error(f"Error accessing Tensor Dict via Manager: {e}")
             raise e
-        ### 서버에서 텐서 불러오기 끝
+        ### End loading tensors from the tensor store server
 
         self.model = self._init_model(vllm_config=vllm_config,
                                       prefix=maybe_prefix(prefix, "model"))
